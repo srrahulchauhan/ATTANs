@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { hrmsStorage } from '../services/database.web.js';
-import { todayKey } from '../utils/timeCalculator';
+import { attendanceTimeZone, todayKey } from '../utils/timeCalculator';
 
 const defaultSalary = (monthlySalary) => ({
   monthlySalary,
@@ -233,18 +233,25 @@ export const useHrmsStore = create(persist((set, get) => ({
   setReminderIds: (reminderIds) => set({ reminderIds }),
   setReminderTimes: (reminderTimes) => set({ reminderTimes }),
   setRemindersEnabled: (remindersEnabled) => set({ remindersEnabled }),
-  activeSessionFor: (employeeId) => get().sessions.find((session) => session.employeeId === employeeId && session.date === todayKey() && session.status !== 'clocked-out'),
+  activeSessionFor: (employeeId) => get().sessions
+    .filter((session) => session.employeeId === employeeId && session.date === todayKey() && session.status !== 'clocked-out')
+    .sort((a, b) => b.clockInAt - a.clockInAt)[0],
   clockIn: async (employeeId) => {
     const state = get();
     const employee = state.employees.find((item) => item.id === employeeId);
-    if (!employee || state.sessions.some((session) => session.employeeId === employeeId && session.date === todayKey())) return;
+    if (!employee || state.sessions.some((session) => session.employeeId === employeeId && session.date === todayKey() && session.status !== 'clocked-out')) return false;
     const now = Date.now();
+    const shiftStartAt = employee.shiftStart
+      ? new Date(`${todayKey()}T${employee.shiftStart}:00+05:30`).getTime()
+      : Number.NaN;
     const session = {
-      id: `a-${now}`,
+      id: `a-${now}-${state.sessions.length}`,
       employeeId,
       companyId: employee.companyId,
       date: todayKey(),
+      timeZone: attendanceTimeZone,
       clockInAt: now,
+      lateByMinutes: Number.isFinite(shiftStartAt) ? Math.max(0, Math.floor((now - shiftStartAt) / 60000)) : null,
       activeWorkStartedAt: now,
       clockOutAt: null,
       workMs: 0,
@@ -253,6 +260,7 @@ export const useHrmsStore = create(persist((set, get) => ({
       overrideStatus: null,
     };
     set({ sessions: [...get().sessions, session] });
+    return true;
   },
   startBreak: (employeeId) => set((state) => ({
     sessions: state.sessions.map((session) => {
@@ -281,15 +289,12 @@ export const useHrmsStore = create(persist((set, get) => ({
   })),
   clockOut: (employeeId) => set((state) => {
     let completedOvertime = 0;
-    let actualOvertime = 0;
     let completedSession = null;
     const sessions = state.sessions.map((session) => {
       if (session.employeeId !== employeeId || session.date !== todayKey() || session.status === 'clocked-out') return session;
       const now = Date.now();
       const working = session.status === 'working';
-      const employee = state.employees.find((item) => item.id === employeeId);
       const workMs = session.workMs + (working ? Math.max(0, now - session.activeWorkStartedAt) : 0);
-      actualOvertime = Math.max(0, workMs / 3600000 - (employee?.requiredHours ?? 0));
       completedSession = {
         ...session,
         status: 'clocked-out',
@@ -302,6 +307,11 @@ export const useHrmsStore = create(persist((set, get) => ({
       };
       return completedSession;
     });
+    const employee = state.employees.find((item) => item.id === employeeId);
+    const dailyWorkMs = sessions
+      .filter((item) => item.employeeId === employeeId && item.date === todayKey())
+      .reduce((total, item) => total + Number(item.workMs ?? 0), 0);
+    const actualOvertime = Math.max(0, dailyWorkMs / 3600000 - (employee?.requiredHours ?? 0));
     const overtimeRequests = state.overtimeRequests.map((item) => {
       if (item.employeeId !== employeeId || item.date !== todayKey() || item.status !== 'approved') return item;
       const approvedHours = item.approvedHours ?? item.requestedHours;
@@ -310,15 +320,16 @@ export const useHrmsStore = create(persist((set, get) => ({
       return { ...item, completedHours, extraHours: Math.max(0, actualOvertime - completedOvertime) };
     });
     if (!completedSession) return { sessions, overtimeRequests };
-    const employee = state.employees.find((item) => item.id === employeeId);
     const company = state.companies.find((item) => item.id === completedSession.companyId);
     const existing = state.attendanceAdjustments.find((item) => item.employeeId === employeeId && item.date === todayKey());
     if (!employee) return { sessions, overtimeRequests };
 
-    const workedHours = completedSession.workMs / 3600000;
+    const workedHours = dailyWorkMs / 3600000;
     const fullDayHours = Number(employee.salary?.fullDayHours ?? employee.requiredHours ?? 8);
     const halfDayHours = Number(employee.salary?.halfDayHours ?? 4);
-    const status = existing?.status ?? (workedHours >= fullDayHours ? 'Present' : workedHours >= halfDayHours ? 'Half Day' : 'Absent');
+    const autoCalculated = existing?.source === 'clock-session' || existing?.note === 'Attendance calculated from completed shift.';
+    const calculatedStatus = workedHours >= fullDayHours ? 'Present' : workedHours >= halfDayHours ? 'Half Day' : 'Absent';
+    const status = existing && !autoCalculated ? existing.status : calculatedStatus;
     const overtimeHours = Math.round((completedOvertime || Number(existing?.overtimeHours ?? 0)) * 100) / 100;
     const earnings = attendanceEarnings(employee, company, status, overtimeHours);
     const now = completedSession.clockOutAt;
@@ -328,8 +339,12 @@ export const useHrmsStore = create(persist((set, get) => ({
       employeeId,
       date: todayKey(),
       status,
-      note: existing?.note || 'Attendance calculated from completed shift.',
+      note: autoCalculated ? 'Attendance calculated from completed shift.' : existing?.note || 'Attendance calculated from completed shift.',
+      source: 'clock-session',
       overtimeHours,
+      lateByMinutes: sessions
+        .filter((item) => item.employeeId === employeeId && item.date === todayKey())
+        .sort((a, b) => a.clockInAt - b.clockInAt)[0]?.lateByMinutes ?? null,
       salaryEarnings: earnings.attendance,
       overtimeEarnings: earnings.overtime,
       updatedAt: now,
