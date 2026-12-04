@@ -2,6 +2,9 @@
 .skeleton{overflow:hidden;position:relative;border-radius:16px;background:linear-gradient(90deg,#eceff5 25%,#f7f8fb 40%,#eceff5 65%);background-size:400% 100%;animation:skeleton-shimmer 1.4s ease infinite}
 .brand-mark-image{display:block;width:38px;height:38px;flex:0 0 auto;border-radius:13px;box-shadow:0 7px 16px rgba(65,70,169,.24)}
 .topbar-brand .brand-mark-image{width:32px;height:32px;border-radius:11px}
+.topbar-profile-avatar{display:grid;width:32px;height:32px;flex:none;place-items:center;overflow:hidden;padding:0;border:0;border-radius:11px;background:transparent}
+.topbar-profile-avatar .avatar{width:32px;height:32px;border-radius:11px;object-fit:cover}
+.profile-link>.avatar{width:35px;height:35px;flex:none;border-radius:50%;object-fit:cover}
 .dashboard-hero{min-height:0;grid-template-columns:minmax(0,1.25fr) minmax(220px,.8fr);gap:18px;padding:23px;border-radius:21px}
 .hero-profile{min-height:92px;padding:12px}
 .hero-profile .avatar{width:48px;height:48px;font-size:14px}
@@ -326,3 +329,9 @@ html[data-theme="dark"] .nav-link.selected{background:var(--brand-soft);color:va
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 @media(prefers-reduced-motion:reduce){.skeleton{animation:none}.modal{animation:none}}
+@media(max-width:900px){
+  .app-shell,.main-area,.content,.page-transition{width:100%;min-width:0}
+  .app-shell,.main-area{min-height:100dvh}
+  .main-area{padding-bottom:0}
+  .content{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+}

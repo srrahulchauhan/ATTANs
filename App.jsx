@@ -19,7 +19,7 @@ const attendanceStatuses = ['Present', 'Half Day', 'Absent', 'Paid Leave', 'Unpa
 const navItems = [
   { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
   { id: 'attendance', label: 'Attendance', icon: Clock3 },
-  { id: 'accounts', label: 'Accounts', icon: Wallet },
+  { id: 'accounts', label: 'Salary', icon: Wallet },
   { id: 'working-hours', label: 'Working Hours', icon: Clock3 },
   { id: 'profile', label: 'Profile', icon: UserRound },
 ];
@@ -376,7 +376,7 @@ function App() {
   const titleMap = {
     dashboard: ['YOUR WORKSPACE', 'Overview'],
     attendance: ['TIME & ATTENDANCE', 'Attendance'],
-    accounts: ['PAYROLL OVERVIEW', 'Accounts'],
+    accounts: ['PAYROLL OVERVIEW', 'Salary'],
     'working-hours': ['TIME & ATTENDANCE', 'Working Hours'],
     profile: ['YOUR PROFILE', 'Employee Profile'],
     'login-history': ['TIME & ATTENDANCE', 'Login History'],
@@ -401,19 +401,19 @@ function App() {
         </div>
         <nav className="main-nav" aria-label="Main navigation">
           <p className="nav-caption">WORKSPACE</p>
-          {navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${page === id ? 'selected' : ''}`} onClick={() => go(id)}><Icon size={18} /><span>{label}</span>{id === 'working-hours' && session && <motion.span className="nav-link-live" animate={{ opacity: [0.7, 1, 0.7] }} transition={{ duration: 1.4, repeat: Infinity }}><i />{formatDuration(Math.max(0, now - session.clockInAt))}</motion.span>}</button>)}
+          {navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${page === id ? 'selected' : ''}`} onClick={() => go(id)}><Icon size={18} /><span>{label}</span></button>)}
           <p className="nav-caption nav-caption-spaced">MANAGE</p>
           <button className={`nav-link ${page === 'employees' ? 'selected' : ''}`} onClick={() => go('employees')}><Users size={18} /><span>Employees</span></button>
           <button className={`nav-link ${page === 'companies' ? 'selected' : ''}`} onClick={() => go('companies')}><Building2 size={18} /><span>Companies</span></button>
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-note"><span className="status-dot" />Local workspace is ready</div>
-          <button className="profile-link" onClick={() => go('profile')}><span className="profile-badge"><UserRound size={18} /></span><span><strong>{profileEmployee?.name ?? 'Workspace Admin'}</strong><small>{profileCompany?.name ?? 'Your company'}</small></span><ChevronDown size={15} /></button>
+          <button className="profile-link" onClick={() => go('profile')}><Avatar employee={profileEmployee} size="small" /><span><strong>{profileEmployee?.name ?? 'Workspace Admin'}</strong><small>{profileCompany?.name ?? 'Your company'}</small></span><ChevronDown size={15} /></button>
         </div>
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="topbar-brand"><img className="brand-mark-image" src="/assets/attan-app-icon.svg" alt="" /><span>attan</span></div>
+          <div className="topbar-brand"><button className="topbar-profile-avatar" onClick={() => go('profile')} aria-label={`Open ${profileEmployee?.name ?? 'employee'} profile`}><Avatar employee={profileEmployee} size="small" /></button><span>attan</span></div>
           <div className="crumb">Workspace <span>/</span> {title}</div>
           <div className="topbar-actions"><span className="date-pill"><CalendarDays size={15} />{new Date(now).toLocaleDateString('en-IN', { timeZone: attendanceTimeZone, weekday: 'short', day: 'numeric', month: 'short' })}</span><button className="theme-toggle" onClick={() => state.setTheme(state.theme === 'dark' ? 'light' : 'dark')} aria-label="Toggle theme">{state.theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}</button></div>
         </header>
@@ -443,7 +443,7 @@ function App() {
             </motion.div>
           </AnimatePresence>
         </div>
-        <MobileNav page={page} go={go} session={session} now={now} />
+        <MobileNav page={page} go={go} />
       </main>
       {modal?.type === 'employee' && <EmployeeModal employee={modal.employee} onClose={() => setModal(null)} onSave={saveEmployee} onDelete={removeEmployee} />}
       {modal?.type === 'company' && <CompanyModal company={modal.company} onClose={() => setModal(null)} onSave={saveCompany} />}
@@ -488,8 +488,8 @@ function AppSkeleton() {
   </main>;
 }
 
-function MobileNav({ page, go, session, now }) {
-  return <nav className="mobile-nav" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={page === id ? 'selected' : ''} onClick={() => go(id)}><motion.span className="mobile-nav-icon" animate={{ y: page === id ? -2 : 0, scale: page === id ? 1.05 : 1 }}><Icon size={19} /></motion.span><span>{label}</span>{id === 'working-hours' && session && <motion.span className="mobile-nav-live-time" animate={{ opacity: [0.7, 1, 0.7] }} transition={{ duration: 1.4, repeat: Infinity }}><i />{formatDuration(Math.max(0, now - session.clockInAt))}</motion.span>}</button>)}</nav>;
+function MobileNav({ page, go }) {
+  return <nav className="mobile-nav" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={page === id ? 'selected' : ''} onClick={() => go(id)}><motion.span className="mobile-nav-icon" animate={{ y: page === id ? -2 : 0, scale: page === id ? 1.05 : 1 }}><Icon size={19} /></motion.span><span>{label}</span></button>)}</nav>;
 }
 
 function LoginTrackingCard({ state, employee, session, todaySession, todaySessions, workMs, now, go, notify, setModal }) {
@@ -862,7 +862,7 @@ function AccountsPage({ state, employees, company, notify }) {
   const paymentHistory = state.salaryPayments.filter((item) => employeeIds.has(item.employeeId)).sort((a, b) => b.paidAt - a.paidAt);
   const latestPayment = paymentHistory[0];
   return <>
-    <div className="screen-intro"><div><p className="eyebrow">{formatTimestampInKolkata(new Date(`${month}-15T12:00:00+05:30`).getTime(), { month: 'long', year: 'numeric' })} PAYROLL</p><h2>Accounts at a glance</h2><p>Salary estimates are based on recorded attendance and configured pay rates.</p></div><span className="report-chip"><Wallet size={15} />{company?.name}</span></div>
+    <div className="screen-intro"><div><p className="eyebrow">{formatTimestampInKolkata(new Date(`${month}-15T12:00:00+05:30`).getTime(), { month: 'long', year: 'numeric' })} PAYROLL</p><h2>Salary at a glance</h2><p>Salary estimates are based on recorded attendance and configured pay rates.</p></div><span className="report-chip"><Wallet size={15} />{company?.name}</span></div>
     <div className="accounts-hero"><div><span className="hero-kicker">CONTRIBUTION ACCOUNT BALANCE</span><strong>{currency(accountBalance)}</strong><p>Net saved salary and overtime credits across active team members</p></div><div className="accounts-hero-side"><span>Monthly payroll plan</span><strong>{currency(plannedPayroll)}</strong><small>Across {employees.length} active employees</small></div></div>
     <div className="metric-grid account-metrics">
       <Metric label="Earned to date" value={currency(gross)} note="Attendance-based salary" icon={ArrowUpRight} tone="green" />
@@ -973,6 +973,9 @@ function ProfilePage({ employee, company, state, now, go, edit, notify, exportAt
     return total + Math.max(0, end - item.clockInAt);
   }, 0);
   const workMilliseconds = sessions.reduce((total, item) => total + sessionWorkMilliseconds(item, now), 0);
+  const todayWorkMilliseconds = sessions
+    .filter((item) => item.date === todayKey())
+    .reduce((total, item) => total + sessionWorkMilliseconds(item, now), 0);
   const activeSession = state.activeSessionFor(employee?.id);
   const shift = employee?.shiftLabel
     || [employee?.shiftStart, employee?.shiftEnd].filter(Boolean).join(' – ')
@@ -1036,7 +1039,7 @@ function ProfilePage({ employee, company, state, now, go, edit, notify, exportAt
     <div className="profile-stat-grid">
       <div className="profile-stat-card blue"><span className="profile-stat-icon"><CalendarDays size={18} /></span><span className="profile-stat-label">Total working days</span><strong>{new Set(sessions.map((item) => item.date)).size}</strong><small>Recorded attendance days</small></div>
       <div className="profile-stat-card purple"><span className="profile-stat-icon"><Clock3 size={18} /></span><span className="profile-stat-label">Total login hours</span><strong>{formatDuration(loginMilliseconds)}</strong><small>Time between sign in and sign out</small></div>
-      <div className="profile-stat-card teal"><span className="profile-stat-icon"><BriefcaseBusiness size={18} /></span><span className="profile-stat-label">Actual working hours</span><strong>{formatDuration(workMilliseconds)}</strong><small>Breaks excluded</small></div>
+      <div className={`profile-stat-card teal ${activeSession ? 'profile-stat-card-live' : ''}`}><span className="profile-stat-icon"><BriefcaseBusiness size={18} /></span><span className="profile-stat-label">Working hours today</span><strong>{formatDuration(todayWorkMilliseconds)}</strong><small className={`profile-stat-live-status ${activeSession?.status === 'break' ? 'on-break' : activeSession ? 'running' : ''}`}>{activeSession?.status === 'break' ? 'On break · timer paused' : activeSession ? 'Live · breaks excluded' : 'Today · breaks excluded'}</small><small>Total to date: {formatDuration(workMilliseconds)}</small></div>
       <div className="profile-stat-card indigo"><span className="profile-stat-icon"><Check size={18} /></span><span className="profile-stat-label">Attendance percentage</span><strong>{attendancePercent}%</strong><small>This month to date</small></div>
     </div>
 
