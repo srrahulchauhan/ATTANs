@@ -251,7 +251,9 @@ export const useHrmsStore = create(persist((set, get) => ({
       date: todayKey(),
       timeZone: attendanceTimeZone,
       clockInAt: now,
-      lateByMinutes: Number.isFinite(shiftStartAt) ? Math.max(0, Math.floor((now - shiftStartAt) / 60000)) : null,
+      lateByMinutes: Number.isFinite(shiftStartAt)
+        ? Math.max(0, Math.floor((now - shiftStartAt) / 60000) - Number(employee.gracePeriod ?? 0))
+        : null,
       activeWorkStartedAt: now,
       clockOutAt: null,
       workMs: 0,
@@ -393,6 +395,198 @@ export const useHrmsStore = create(persist((set, get) => ({
         note: existing?.note || adjustment.note,
       }],
       salaryTransactions,
+    };
+  }),
+  adjustSessionTimes: async (employeeId, date, clockInTime, clockOutTime = '', reason = '') => {
+    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(clockInTime)) {
+      throw new Error('Provide a valid employee, date, and login time.');
+    }
+    if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(clockOutTime)) {
+      throw new Error('Provide a valid logout time.');
+    }
+
+    const clockInAt = new Date(`${date}T${clockInTime}:00+05:30`).getTime();
+    const clockOutAt = clockOutTime
+      ? new Date(`${date}T${clockOutTime}:00+05:30`).getTime()
+      : null;
+    if (!Number.isFinite(clockInAt) || (clockOutAt !== null && (!Number.isFinite(clockOutAt) || clockOutAt <= clockInAt))) {
+      throw new Error('Logout time must be after login time.');
+    }
+
+    set((state) => {
+      const employee = state.employees.find((item) => item.id === employeeId);
+      if (!employee) throw new Error('The selected employee no longer exists.');
+      const matching = state.sessions
+        .filter((item) => item.employeeId === employeeId && item.date === date)
+        .sort((left, right) => left.clockInAt - right.clockInAt);
+      let sessions;
+
+      if (!matching.length) {
+        const isClockedOut = clockOutAt !== null;
+        const workMs = isClockedOut
+          ? Math.max(0, clockOutAt - clockInAt)
+          : Math.max(0, Date.now() - clockInAt);
+        sessions = [...state.sessions, {
+          id: `a-${Date.now()}-${state.sessions.length}`,
+          employeeId,
+          companyId: employee.companyId,
+          date,
+          timeZone: attendanceTimeZone,
+          clockInAt,
+          clockOutAt: isClockedOut ? clockOutAt : null,
+          lateByMinutes: employee.shiftStart
+            ? Math.max(0, Math.floor((clockInAt - new Date(`${date}T${employee.shiftStart}:00+05:30`).getTime()) / 60000) - Number(employee.gracePeriod ?? 0))
+            : null,
+          activeWorkStartedAt: isClockedOut ? null : clockInAt,
+          workMs,
+          breaks: [],
+          status: isClockedOut ? 'clocked-out' : 'working',
+          overrideStatus: null,
+          manuallyAdjusted: true,
+          manualAdjustmentReason: String(reason ?? '').trim(),
+        }];
+      } else {
+        sessions = state.sessions.map((session) => {
+          if (session.employeeId !== employeeId || session.date !== date) return session;
+          const isFirst = session.id === matching[0].id;
+          const isLast = session.id === matching[matching.length - 1].id;
+          if (!isFirst && !isLast) return session;
+
+          const nextClockInAt = isFirst ? clockInAt : session.clockInAt;
+          const nextClockOutAt = isLast ? clockOutAt : session.clockOutAt;
+          const inTime = isFirst ? clockInAt : nextClockInAt;
+          const outTime = isLast
+            ? (clockOutAt ?? (date === todayKey() ? Date.now() : null))
+            : nextClockOutAt;
+          const breakMs = (session.breaks ?? []).reduce((total, item) => {
+            const end = item.endAt ?? outTime ?? Date.now();
+            return total + Math.max(0, end - item.startAt);
+          }, 0);
+          const workMs = isLast
+            ? Math.max(0, (outTime ?? Date.now()) - inTime - breakMs)
+            : session.workMs;
+
+          return {
+            ...session,
+            clockInAt: nextClockInAt,
+            clockOutAt: isLast ? clockOutAt : session.clockOutAt,
+            activeWorkStartedAt: isLast && !clockOutAt ? inTime : null,
+            status: isLast ? (clockOutAt ? 'clocked-out' : 'working') : session.status,
+            workMs,
+            manuallyAdjusted: true,
+            manualAdjustmentReason: String(reason ?? '').trim(),
+            lateByMinutes: isFirst && employee.shiftStart
+              ? Math.max(0, Math.floor((clockInAt - new Date(`${date}T${employee.shiftStart}:00+05:30`).getTime()) / 60000) - Number(employee.gracePeriod ?? 0))
+              : session.lateByMinutes,
+          };
+        });
+      }
+
+      const daySessions = sessions.filter((item) => item.employeeId === employeeId && item.date === date);
+      const dailyWorkMs = daySessions.reduce((total, item) => total + Number(item.workMs ?? 0), 0);
+      const existing = state.attendanceAdjustments.find((item) => item.employeeId === employeeId && item.date === date);
+      const workedHours = dailyWorkMs / 3600000;
+      const fullDayHours = Number(employee.salary?.fullDayHours ?? employee.requiredHours ?? 8);
+      const halfDayHours = Number(employee.salary?.halfDayHours ?? 4);
+      const isAuto = existing?.source === 'clock-session' || existing?.note === 'Attendance calculated from completed shift.';
+      const status = existing && !isAuto
+        ? existing.status
+        : (workedHours >= fullDayHours ? 'Present' : workedHours >= halfDayHours ? 'Half Day' : 'Absent');
+      const overtimeHours = Math.max(0, workedHours - Number(employee.requiredHours ?? 0));
+      const company = state.companies.find((item) => item.id === employee.companyId);
+      const earnings = attendanceEarnings(employee, company, status, overtimeHours);
+      const updatedAt = clockOutAt ?? Date.now();
+      const adjustment = {
+        ...existing,
+        id: existing?.id ?? `adj-${employeeId}-${date}`,
+        employeeId,
+        date,
+        status,
+        note: existing && !isAuto ? existing.note : 'Attendance calculated from completed shift.',
+        source: 'clock-session',
+        overtimeHours: Math.round(overtimeHours * 100) / 100,
+        lateByMinutes: daySessions[0]?.lateByMinutes ?? null,
+        salaryEarnings: earnings.attendance,
+        overtimeEarnings: earnings.overtime,
+        updatedAt,
+      };
+      const salaryId = `attendance-${employeeId}-${date}`;
+      const overtimeId = `overtime-${employeeId}-${date}`;
+      const salaryTransactions = state.salaryTransactions.filter((item) => item.id !== salaryId && item.id !== overtimeId);
+      if (earnings.attendance > 0) salaryTransactions.push({
+        id: salaryId,
+        employeeId,
+        companyId: employee.companyId,
+        attendanceDate: date,
+        transactionDate: updatedAt,
+        type: 'attendance-credit',
+        description: `${status} salary · ${date}`,
+        amount: earnings.attendance,
+      });
+      if (earnings.overtime > 0) {
+        const roundedOvertime = Math.round(overtimeHours * 100) / 100;
+        salaryTransactions.push({
+          id: overtimeId,
+          employeeId,
+          companyId: employee.companyId,
+          attendanceDate: date,
+          transactionDate: updatedAt,
+          type: 'overtime-credit',
+          description: `${roundedOvertime}h overtime · ${date}`,
+          amount: earnings.overtime,
+          hours: roundedOvertime,
+        });
+      }
+
+      return {
+        sessions,
+        attendanceAdjustments: [
+          ...state.attendanceAdjustments.filter((item) => item.id !== adjustment.id),
+          adjustment,
+        ],
+        attendanceHistory: [...state.attendanceHistory, {
+          id: `history-${employeeId}-${date}-${updatedAt}`,
+          employeeId,
+          date,
+          changedAt: updatedAt,
+          previousStatus: existing?.status ?? null,
+          status,
+          previousOvertimeHours: Number(existing?.overtimeHours ?? 0),
+          previousSalaryEarnings: Number(existing?.salaryEarnings ?? 0),
+          salaryEarnings: earnings.attendance,
+          previousOvertimeEarnings: Number(existing?.overtimeEarnings ?? 0),
+          overtimeEarnings: earnings.overtime,
+          overtimeHours: adjustment.overtimeHours,
+          note: 'Login and logout times adjusted manually.',
+        }],
+        salaryTransactions,
+      };
+    });
+  },
+  deleteSession: async (sessionId) => set((state) => {
+    const session = state.sessions.find((item) => item.id === sessionId);
+    if (!session) return state;
+    const remainingSessions = state.sessions.filter((item) => item.id !== sessionId);
+    const daySessions = remainingSessions.filter((item) => item.employeeId === session.employeeId && item.date === session.date);
+    let attendanceAdjustments = state.attendanceAdjustments;
+    let salaryTransactions = state.salaryTransactions;
+    if (daySessions.length === 0) {
+      attendanceAdjustments = state.attendanceAdjustments.filter((item) => !(item.employeeId === session.employeeId && item.date === session.date));
+      salaryTransactions = state.salaryTransactions.filter((item) => item.id !== `attendance-${session.employeeId}-${session.date}` && item.id !== `overtime-${session.employeeId}-${session.date}`);
+    }
+    return {
+      sessions: remainingSessions,
+      attendanceAdjustments,
+      salaryTransactions,
+      attendanceHistory: [...state.attendanceHistory, {
+        id: `history-${session.employeeId}-${session.date}-${Date.now()}`,
+        employeeId: session.employeeId,
+        date: session.date,
+        changedAt: Date.now(),
+        previousStatus: session.status,
+        status: 'Deleted',
+        note: `Attendance session ${sessionId} deleted.`,
+      }],
     };
   }),
   requestOvertime: (employeeId, hours) => set((state) => ({

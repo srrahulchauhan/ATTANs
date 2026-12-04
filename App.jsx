@@ -66,6 +66,18 @@ function dateInKolkata(date = new Date()) {
   return new Date(Number(values.year), Number(values.month) - 1, Number(values.day));
 }
 
+function timeInKolkataInput(timestamp) {
+  if (!timestamp) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: attendanceTimeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(timestamp));
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.hour}:${values.minute}`;
+}
+
 function formatTimestampInKolkata(timestamp, options) {
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: attendanceTimeZone,
@@ -418,7 +430,7 @@ function App() {
               {page === 'employees' && <EmployeesPage employees={filteredEmployees} allEmployees={companyEmployees} query={query} setQuery={setQuery} department={department} setDepartment={setDepartment} edit={openEmployee} remove={removeEmployee} />}
               {page === 'attendance' && <AttendancePage state={state} employees={activeEmployees} selected={selectedEmployee} selectEmployee={setSelectedEmployeeId} now={now} notify={setToast} />}
               {page === 'accounts' && <AccountsPage state={state} employees={activeEmployees} company={company} notify={setToast} />}
-              {page === 'working-hours' && <WorkingHoursPage state={state} employee={selectedEmployee} session={session} todaySession={todaySession} todaySessions={employeeTodaySessions} workMs={workMs} now={now} go={go} notify={setToast} />}
+              {page === 'working-hours' && <WorkingHoursPage state={state} employee={selectedEmployee} session={session} todaySession={todaySession} todaySessions={employeeTodaySessions} workMs={workMs} now={now} go={go} notify={setToast} setModal={setModal} />}
               {page === 'profile' && <ProfilePage employee={profileEmployee} company={profileCompany} state={state} now={now} go={(nextPage) => {
                 if (profileEmployee && ['attendance', 'working-hours'].includes(nextPage)) {
                   state.setActiveCompany(profileEmployee.companyId);
@@ -435,6 +447,23 @@ function App() {
       </main>
       {modal?.type === 'employee' && <EmployeeModal employee={modal.employee} onClose={() => setModal(null)} onSave={saveEmployee} onDelete={removeEmployee} />}
       {modal?.type === 'company' && <CompanyModal company={modal.company} onClose={() => setModal(null)} onSave={saveCompany} />}
+      {modal?.type === 'session-times' && <SessionTimeModal
+        employee={modal.employee}
+        date={modal.date}
+        clockInTime={modal.clockInTime}
+        clockOutTime={modal.clockOutTime}
+        onClose={() => setModal(null)}
+        onSave={async (values) => {
+          try {
+            await state.adjustSessionTimes(modal.employee.id, values.date, values.clockInTime, values.clockOutTime, values.reason);
+            setModal(null);
+            setToast('Login and logout times updated. Working hours recalculated.');
+          } catch (error) {
+            window.console.error('Unable to adjust login and logout times.', error);
+            setToast(error instanceof Error ? error.message : 'Unable to adjust login and logout times.');
+          }
+        }}
+      />}
       {modal?.type === 'quick-attendance' && <QuickAttendanceModal employees={activeEmployees} attendance={state.attendanceAdjustments} onClose={() => setModal(null)} onSave={async (entry) => {
         try {
           await state.markAttendance(entry.employeeId, entry.date, entry.status, entry.note, entry.overtimeHours);
@@ -463,7 +492,7 @@ function MobileNav({ page, go, session, now }) {
   return <nav className="mobile-nav" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={page === id ? 'selected' : ''} onClick={() => go(id)}><motion.span className="mobile-nav-icon" animate={{ y: page === id ? -2 : 0, scale: page === id ? 1.05 : 1 }}><Icon size={19} /></motion.span><span>{label}</span>{id === 'working-hours' && session && <motion.span className="mobile-nav-live-time" animate={{ opacity: [0.7, 1, 0.7] }} transition={{ duration: 1.4, repeat: Infinity }}><i />{formatDuration(Math.max(0, now - session.clockInAt))}</motion.span>}</button>)}</nav>;
 }
 
-function LoginTrackingCard({ state, employee, session, todaySession, todaySessions, workMs, now, go, notify }) {
+function LoginTrackingCard({ state, employee, session, todaySession, todaySessions, workMs, now, go, notify, setModal }) {
   const loggedIn = Boolean(session);
   const daySessions = todaySessions?.length ? todaySessions : todaySession ? [todaySession] : [];
   const loggedOut = !loggedIn && todaySession?.status === 'clocked-out';
@@ -487,7 +516,15 @@ function LoginTrackingCard({ state, employee, session, todaySession, todaySessio
     if (!employee) return;
     try {
       if (loggedIn) {
+        if (!window.confirm(`Confirm logout for ${employee.name}?`)) return;
+        const loginAt = daySessions.length ? daySessions[0].clockInAt : session.clockInAt;
+        const breakBeforeLogout = breakMilliseconds;
+        const workBeforeLogout = workMs;
         state.clockOut(employee.id);
+        const logoutAt = Date.now();
+        window.alert(
+          `Logout summary\n\nLogin: ${formatTimeInKolkata(loginAt)}\nLogout: ${formatTimeInKolkata(logoutAt)}\nTotal duration: ${formatDuration(Math.max(0, logoutAt - loginAt))}\nBreak: ${formatDuration(breakBeforeLogout)}\nNet working: ${formatDuration(workBeforeLogout)}\nLate login: ${session.lateByMinutes ? `${session.lateByMinutes} min` : 'No'}`
+        );
         notify('You have logged out. Your session has been saved.');
       } else {
         const started = await state.clockIn(employee.id);
@@ -552,6 +589,20 @@ function LoginTrackingCard({ state, employee, session, todaySession, todaySessio
         >
           {loggedIn ? <LogOut size={16} /> : <LogIn size={16} />}
           {loggedIn ? 'LOGOUT' : loggedOut ? 'LOGIN AGAIN' : 'LOGIN'}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setModal?.({
+            type: 'session-times',
+            employee,
+            date: todayKey(),
+            clockInTime: daySessions.length ? timeInKolkataInput(daySessions[0].clockInAt) : '',
+            clockOutTime: todaySession?.clockOutAt ? timeInKolkataInput(todaySession.clockOutAt) : '',
+          })}
+          disabled={!employee}
+        >
+          <Clock3 size={16} /> EDIT LOGIN &amp; LOGOUT
         </Button>
         <p className="dashboard-session-help">{actionHint}</p>
         <button className="dashboard-history-link" onClick={() => go('login-history')}><FileText size={15} /> View login history <ArrowRight size={15} /></button>
@@ -863,10 +914,41 @@ function PaymentModal({ employees, maxAmount, onClose, onSave }) {
   </Modal>;
 }
 
-function WorkingHoursPage({ state, employee, session, todaySession, todaySessions, workMs, now, go, notify }) {
+function SessionTimeModal({ date, clockInTime, clockOutTime, onClose, onSave }) {
+  const [form, setForm] = useState({
+    date: date ?? todayKey(),
+    clockInTime: clockInTime ?? '',
+    clockOutTime: clockOutTime ?? '',
+    reason: '',
+  });
+  const change = (name, value) => setForm((current) => ({ ...current, [name]: value }));
+
+  return <Modal title="Edit login & logout time" onClose={onClose}>
+    <form className="modal-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (!form.clockInTime) return window.alert('Enter the login time.');
+      onSave(form);
+    }}>
+      <div className="form-grid">
+        <Field label="Attendance date" type="date" max={todayKey()} value={form.date} onChange={(event) => change('date', event.target.value)} required />
+        <Field label="Login time" type="time" value={form.clockInTime} onChange={(event) => change('clockInTime', event.target.value)} required />
+        <Field label="Logout time (leave blank for live session)" type="time" value={form.clockOutTime} onChange={(event) => change('clockOutTime', event.target.value)} />
+      </div>
+      <Field label="Reason for correction (optional)" value={form.reason} onChange={(event) => change('reason', event.target.value)} placeholder="Forgot to log in, system issue, late shift..." />
+      <p className="form-hint">Historical records are saved without starting a live timer. Working hours, overtime, and attendance are recalculated automatically.</p>
+      <footer className="modal-actions">
+        <span />
+        <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+        <Button type="submit"><Check size={15} /> Save and recalculate</Button>
+      </footer>
+    </form>
+  </Modal>;
+}
+
+function WorkingHoursPage({ state, employee, session, todaySession, todaySessions, workMs, now, go, notify, setModal }) {
   return <>
     <div className="screen-intro"><p>Track today&apos;s login, breaks, and productive time. Review previous sessions in Login History.</p></div>
-    <LoginTrackingCard state={state} employee={employee} session={session} todaySession={todaySession} todaySessions={todaySessions} workMs={workMs} now={now} go={go} notify={notify} />
+    <LoginTrackingCard state={state} employee={employee} session={session} todaySession={todaySession} todaySessions={todaySessions} workMs={workMs} now={now} go={go} notify={notify} setModal={setModal} />
   </>;
 }
 
